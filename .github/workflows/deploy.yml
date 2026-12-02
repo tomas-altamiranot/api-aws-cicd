@@ -1,0 +1,46 @@
+name: Deploy API a AWS ECS
+
+on:
+  push:
+    branches: [main]
+
+env:
+  AWS_REGION: us-east-2
+  ECR_REPOSITORY: api-aws-cicd
+  ECS_CLUSTER: default
+  ECS_SERVICE: api-aws-cicd-220f
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@v4
+
+      - name: Configurar credenciales de AWS
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login en Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Construir y subir imagen a ECR
+        id: build
+        run: |
+          IMAGE=${{ steps.login-ecr.outputs.registry }}/$ECR_REPOSITORY
+          docker build -t $IMAGE:${{ github.sha }} -t $IMAGE:latest .
+          docker push $IMAGE:${{ github.sha }}
+          docker push $IMAGE:latest
+          echo "image=$IMAGE:${{ github.sha }}" >> $GITHUB_OUTPUT
+
+      - name: Desplegar nueva imagen en ECS Express Mode
+        run: |
+          SERVICE_ARN=$(aws ecs describe-services --cluster $ECS_CLUSTER --services $ECS_SERVICE --query 'services[0].serviceArn' --output text)
+          aws ecs update-express-gateway-service \
+            --service-arn "$SERVICE_ARN" \
+            --primary-container "{\"image\":\"${{ steps.build.outputs.image }}\",\"containerPort\":3000}"
+          aws ecs wait services-stable --cluster $ECS_CLUSTER --services $ECS_SERVICE
